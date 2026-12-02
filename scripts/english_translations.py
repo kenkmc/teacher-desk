@@ -402,4 +402,5 @@ TRANSLATIONS = {
     "找不到安裝檔的 SHA256 校驗碼，為安全起見已中止自動安裝。": "Installer SHA256 checksum is unavailable; automatic installation was aborted for safety.",
     "發行頁網址必須為有效的 https://github.com/ 專案網址。": "Release page URL must be a valid https://github.com/ repository URL.",
     "課務台已在執行中，請檢查工作列或系統通知區。": "Teacher Desk is already running. Check the taskbar or system tray.",
+    "匯出 PDF 失敗：": "Failed to export PDF: ",
 }

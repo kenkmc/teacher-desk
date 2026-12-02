@@ -519,11 +519,15 @@ class SeatingWidget(QWidget):
         if not dest:
             return
         lookup = {student.id: _student_label(student) for student in self.students}
-        export_seating_pdf(
-            Path(dest),
-            school_class.name,
-            self.layout_box.currentText() or "預設",
-            self._snapshot_layout(),
-            lookup,
-        )
+        try:
+            export_seating_pdf(
+                Path(dest),
+                school_class.name,
+                self.layout_box.currentText() or "預設",
+                self._snapshot_layout(),
+                lookup,
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "座位表", f"匯出 PDF 失敗：{exc}")
+            return
         QMessageBox.information(self, "座位表", "已匯出 PDF。")
