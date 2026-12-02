@@ -3,7 +3,11 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -28,11 +32,31 @@ from teacher_desk.services.pdf_tools import (
 )
 
 
+class PdfTaskWorker(QObject):
+    finished = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, task: Callable[[], str]) -> None:
+        super().__init__()
+        self.task = task
+
+    def run(self) -> None:
+        try:
+            self.finished.emit(self.task())
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
 class PdfToolsWidget(QWidget):
     def __init__(self, database: Database) -> None:
         super().__init__()
         self.database = database
+        self.thread: QThread | None = None
+        self.worker: PdfTaskWorker | None = None
         self._build()
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop_on_quit)
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
@@ -158,6 +182,44 @@ class PdfToolsWidget(QWidget):
         rotations = self._rotations()
         return [refs[row] for row in rows], [rotations[row] for row in rows]
 
+    def has_active_work(self) -> bool:
+        return self.thread is not None
+
+    def _run_pdf_task(self, task: Callable[[], str]) -> None:
+        if self.thread is not None:
+            return
+        self.setEnabled(False)
+        self.thread = QThread(self)
+        self.worker = PdfTaskWorker(task)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.finished.connect(self._on_task_done)
+        self.worker.failed.connect(self._on_task_failed)
+        self.worker.finished.connect(self.thread.quit)
+        self.worker.failed.connect(self.thread.quit)
+        self.thread.finished.connect(self._cleanup_thread)
+        self.thread.start()
+
+    def _on_task_done(self, message: str) -> None:
+        QMessageBox.information(self, "PDF", message)
+
+    def _on_task_failed(self, message: str) -> None:
+        QMessageBox.warning(self, "PDF", message)
+
+    def _cleanup_thread(self) -> None:
+        if self.worker is not None:
+            self.worker.deleteLater()
+        if self.thread is not None:
+            self.thread.deleteLater()
+        self.worker = None
+        self.thread = None
+        self.setEnabled(True)
+
+    def _stop_on_quit(self) -> None:
+        if self.thread is not None and self.thread.isRunning():
+            self.thread.quit()
+            self.thread.wait(3000)
+
     def _extract_selected(self) -> None:
         refs, rotations = self._selected_pages()
         if not refs:
@@ -166,12 +228,12 @@ class PdfToolsWidget(QWidget):
         dest, _ = QFileDialog.getSaveFileName(self, "擷取所選頁", "selected-pages.pdf", "PDF (*.pdf)")
         if not dest:
             return
-        try:
+
+        def task() -> str:
             reorder_and_merge(refs, Path(dest), rotations)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "PDF", str(exc))
-            return
-        QMessageBox.information(self, "PDF", f"已儲存：{dest}")
+            return f"已儲存：{dest}"
+
+        self._run_pdf_task(task)
 
     def _split_selected(self) -> None:
         refs, rotations = self._selected_pages()
@@ -181,12 +243,12 @@ class PdfToolsWidget(QWidget):
         directory = QFileDialog.getExistingDirectory(self, "選擇分拆輸出資料夾")
         if not directory:
             return
-        try:
+
+        def task() -> str:
             outputs = split_pages(refs, Path(directory), rotations)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "PDF", str(exc))
-            return
-        QMessageBox.information(self, "PDF", f"已儲存 {len(outputs)} 個 PDF。")
+            return f"已儲存 {len(outputs)} 個 PDF。"
+
+        self._run_pdf_task(task)
 
     def _export(self) -> None:
         refs = self._page_refs()
@@ -200,19 +262,20 @@ class PdfToolsWidget(QWidget):
         if any(path.resolve() == output.resolve() for path, _ in refs):
             QMessageBox.warning(self, "PDF", "輸出檔不可覆蓋來源 PDF。")
             return
-        try:
-            if self.page_numbers.isChecked():
+        rotations = self._rotations()
+        add_numbers = self.page_numbers.isChecked()
+        fmt = str(self.format_box.currentData())
+        skip_first = self.skip_first.isChecked()
+
+        def task() -> str:
+            if add_numbers:
                 with tempfile.TemporaryDirectory() as directory:
                     temp = Path(directory) / "pages.pdf"
-                    reorder_and_merge(refs, temp, self._rotations())
-                    style = PageNumberStyle(
-                        format=str(self.format_box.currentData()),
-                        skip_first=self.skip_first.isChecked(),
-                    )
+                    reorder_and_merge(refs, temp, rotations)
+                    style = PageNumberStyle(format=fmt, skip_first=skip_first)
                     add_page_numbers(temp, output, style)
             else:
-                reorder_and_merge(refs, output, self._rotations())
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "PDF", str(exc))
-            return
-        QMessageBox.information(self, "PDF", f"已儲存：{output}")
+                reorder_and_merge(refs, output, rotations)
+            return f"已儲存：{output}"
+
+        self._run_pdf_task(task)

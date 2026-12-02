@@ -19,7 +19,8 @@ class SettingsWidget(QWidget):
         self.language_box = QComboBox()
         self.apply_language_button = QPushButton("套用語言並重新啟動")
         self._build()
-        self.refresh()
+        if IS_BILINGUAL:
+            self.language_box.setCurrentIndex(self.language_box.findData(load_language(self.database)))
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
@@ -64,7 +65,10 @@ class SettingsWidget(QWidget):
         previous = load_language(self.database)
         if selected == previous:
             return
+        from teacher_desk.app import release_single_instance_lock
+
         self.database.set_setting(LANGUAGE_SETTING, selected)
+        release_single_instance_lock()
         if not restart_application():
             self.database.set_setting(LANGUAGE_SETTING, previous)
             QMessageBox.warning(self, "介面語言", "無法重新啟動程式，語言設定沒有更改。")

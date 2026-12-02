@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -108,6 +109,9 @@ class TimetableWidget(QWidget):
         self._building_rows = False
         self._build()
         self.refresh()
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop_on_quit)
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
@@ -303,6 +307,14 @@ class TimetableWidget(QWidget):
     def _import_failed(self, message: str) -> None:
         self.status.setText("匯入失敗")
         QMessageBox.warning(self, "時間表", message)
+
+    def has_active_work(self) -> bool:
+        return self.thread is not None
+
+    def _stop_on_quit(self) -> None:
+        if self.thread is not None and self.thread.isRunning():
+            self.thread.quit()
+            self.thread.wait(3000)
 
     def _cleanup_thread(self) -> None:
         if self.worker is not None:

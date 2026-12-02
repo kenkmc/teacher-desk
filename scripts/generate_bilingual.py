@@ -95,11 +95,12 @@ def generate_bilingual_source() -> Path:
         *(TARGET / "ui").rglob("*.py"),
         *(TARGET / "services" / name for name in SAFE_SERVICE_FILES),
         *(TARGET / "services" / name for name in RAISE_ONLY_FILES),
+        *(TARGET / "services" / "timetable").rglob("*.py"),
     ]
     missing: set[str] = set()
     for path in files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        translator = BilingualErrors() if path.name in RAISE_ONLY_FILES else BilingualLiterals()
+        translator = BilingualErrors() if (path.name in RAISE_ONLY_FILES or (path.parent.name == "timetable" and path.parent.parent.name == "services")) else BilingualLiterals()
         translated = translator.visit(tree)
         missing.update(translator.missing)
         if translator.changed:

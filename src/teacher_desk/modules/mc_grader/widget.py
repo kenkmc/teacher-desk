@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -24,6 +26,7 @@ from teacher_desk.services.checkmate import (
     download_and_install,
     iter_checkmate_exes,
     pick_best_hit,
+    validate_release_page_url,
     windows_fixed_drives,
 )
 
@@ -32,8 +35,19 @@ class SearchWorker(QObject):
     progress = Signal(str)
     finished = Signal(list)
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
     def run(self) -> None:
-        hits = iter_checkmate_exes(windows_fixed_drives(), progress=self.progress.emit)
+        hits = iter_checkmate_exes(
+            windows_fixed_drives(),
+            progress=self.progress.emit,
+            cancel_check=self._cancelled.is_set,
+        )
         self.finished.emit(hits)
 
 
@@ -45,10 +59,18 @@ class InstallWorker(QObject):
     def __init__(self, release_page: str) -> None:
         super().__init__()
         self.release_page = release_page
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
 
     def run(self) -> None:
         try:
-            path = download_and_install(self.release_page, progress=self.progress.emit)
+            path = download_and_install(
+                self.release_page,
+                progress=self.progress.emit,
+                cancel_check=self._cancelled.is_set,
+            )
             self.finished.emit(str(path))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
@@ -63,6 +85,9 @@ class McGraderPlaceholderWidget(QWidget):
         self._pending_install = False
         self._build()
         self.refresh()
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop_on_quit)
 
     def _build(self) -> None:
         layout = QVBoxLayout(self)
@@ -171,7 +196,12 @@ class McGraderPlaceholderWidget(QWidget):
     def _install(self) -> None:
         if self.thread is not None:
             return
-        url = self.release_edit.text().strip() or CHECKMATE_RELEASE_PAGE
+        raw_url = self.release_edit.text().strip() or CHECKMATE_RELEASE_PAGE
+        try:
+            url = validate_release_page_url(raw_url)
+        except ValueError as exc:
+            QMessageBox.warning(self, "選擇題批改", str(exc))
+            return
         self.database.set_setting("checkmate_release_url", url)
         self._append(f"準備從 {url} 下載並安裝 …")
         self._busy(True)
@@ -198,6 +228,16 @@ class McGraderPlaceholderWidget(QWidget):
     def _on_install_failed(self, message: str) -> None:
         self._append(f"安裝失敗：{message}")
         QMessageBox.warning(self, "選擇題批改", message)
+
+    def has_active_work(self) -> bool:
+        return self.thread is not None
+
+    def _stop_on_quit(self) -> None:
+        if self.worker is not None and hasattr(self.worker, "cancel"):
+            self.worker.cancel()
+        if self.thread is not None and self.thread.isRunning():
+            self.thread.quit()
+            self.thread.wait(3000)
 
     def _cleanup_thread(self) -> None:
         if self.worker is not None:

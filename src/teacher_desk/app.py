@@ -2,13 +2,39 @@ from __future__ import annotations
 
 import sys
 
+from pathlib import Path
+
+from PySide6.QtCore import QLockFile
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from teacher_desk import __version__
 from teacher_desk.db import Database
 from teacher_desk.edition import IS_BILINGUAL, IS_ENGLISH
 from teacher_desk.language import current_language, load_language, set_language
+from teacher_desk.paths import app_data_dir
+
+_instance_lock: QLockFile | None = None
+
+
+def acquire_single_instance_lock(lock_path: Path | None = None) -> QLockFile | None:
+    """Acquire a process lock so two Teacher Desk instances do not duplicate reminders."""
+    global _instance_lock
+    target = lock_path or (app_data_dir() / "teacher_desk.lock")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(target))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(100):
+        return None
+    _instance_lock = lock
+    return lock
+
+
+def release_single_instance_lock() -> None:
+    global _instance_lock
+    if _instance_lock is not None:
+        _instance_lock.unlock()
+        _instance_lock = None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     database = Database()
     set_language(load_language(database) if IS_BILINGUAL else "en" if IS_ENGLISH else "zh")
     app.setApplicationDisplayName("課務台")
+    if not smoke_test:
+        if acquire_single_instance_lock() is None:
+            QMessageBox.information(None, "課務台", "課務台已在執行中，請檢查工作列或系統通知區。")
+            return 0
+        app.aboutToQuit.connect(release_single_instance_lock)
     app.setApplicationVersion(__version__)
     font = QFont(app.font())
     if font.pointSize() <= 0:

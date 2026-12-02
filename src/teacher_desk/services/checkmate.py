@@ -43,6 +43,8 @@ SKIP_DIR_NAMES = {
 }
 
 ProgressFn = Callable[[str], None]
+CancelCheck = Callable[[], bool]
+ALLOWED_RELEASE_HOSTS = frozenset({"github.com", "www.github.com"})
 
 
 @dataclass(frozen=True)
@@ -65,11 +67,35 @@ class ReleaseAsset:
     sha256: str = ""
 
 
+def validate_release_page_url(url: str) -> str:
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in parsed.path.split("/") if p]
+    if parsed.scheme.lower() != "https" or host not in ALLOWED_RELEASE_HOSTS or len(parts) < 2:
+        raise ValueError("發行頁網址必須為有效的 https://github.com/ 專案網址。")
+    return cleaned
+
+
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write_probe.tmp"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def official_install_dir() -> Path:
-    if sys.platform == "win32" and Path("D:/").exists():
-        return DEFAULT_INSTALL_DIR
     local = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    return Path(local) / "CheckMate"
+    preferred = Path(local) / "CheckMate"
+    if _is_dir_writable(preferred):
+        return preferred
+    if sys.platform == "win32" and Path("D:/").exists() and _is_dir_writable(DEFAULT_INSTALL_DIR):
+        return DEFAULT_INSTALL_DIR
+    return preferred
 
 
 def official_exe() -> Path:
@@ -113,10 +139,13 @@ def _drive_type(root: str) -> int:
 def iter_checkmate_exes(
     roots: Iterable[Path],
     progress: ProgressFn | None = None,
+    cancel_check: CancelCheck | None = None,
 ) -> list[CheckMateHit]:
     hits: list[CheckMateHit] = []
     seen: set[str] = set()
     for root in roots:
+        if cancel_check and cancel_check():
+            return hits
         root = Path(root)
         if progress:
             progress(f"正在搜尋：{root}")
@@ -127,6 +156,8 @@ def iter_checkmate_exes(
         if not root.exists():
             continue
         for dirpath, dirnames, filenames in os.walk(root, topdown=True, onerror=lambda _exc: None):
+            if cancel_check and cancel_check():
+                return hits
             dirnames[:] = [name for name in dirnames if name.lower() not in SKIP_DIR_NAMES]
             for name in filenames:
                 if name.lower() != EXE_NAME.lower():
@@ -331,13 +362,21 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download_file(url: str, dest: Path, progress: ProgressFn | None = None, expected_size: int = 0) -> Path:
+def download_file(
+    url: str,
+    dest: Path,
+    progress: ProgressFn | None = None,
+    expected_size: int = 0,
+    cancel_check: CancelCheck | None = None,
+) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=60) as response, dest.open("wb") as handle:
         total = int(response.headers.get("Content-Length") or expected_size or 0)
         copied = 0
         while True:
+            if cancel_check and cancel_check():
+                raise RuntimeError("已取消下載 CheckMate。")
             chunk = response.read(1024 * 1024)
             if not chunk:
                 break
@@ -377,14 +416,20 @@ def install_setup(setup_path: Path, install_dir: Path | None = None, progress: P
 def download_and_install(
     release_page: str = CHECKMATE_RELEASE_PAGE,
     progress: ProgressFn | None = None,
+    require_sha256: bool = True,
+    cancel_check: CancelCheck | None = None,
 ) -> Path:
-    asset = fetch_setup_asset(release_page, progress=progress)
+    validated_url = validate_release_page_url(release_page)
+    asset = fetch_setup_asset(validated_url, progress=progress)
+    if require_sha256 and not asset.sha256:
+        raise RuntimeError("找不到安裝檔的 SHA256 校驗碼，為安全起見已中止自動安裝。")
     work = Path(tempfile.gettempdir()) / "TeacherDeskCheckMate"
     setup_path = work / asset.name
-    download_file(asset.url, setup_path, progress=progress, expected_size=asset.size)
+    download_file(asset.url, setup_path, progress=progress, expected_size=asset.size, cancel_check=cancel_check)
     if asset.sha256:
         actual = sha256_file(setup_path)
         if actual != asset.sha256:
+            setup_path.unlink(missing_ok=True)
             raise RuntimeError("安裝檔 SHA256 不符，已中止安裝。")
         if progress:
             progress("SHA256 核對通過。")

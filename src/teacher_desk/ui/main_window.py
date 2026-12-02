@@ -147,9 +147,25 @@ class MainWindow(QMainWindow):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._show_window()
 
+    def has_active_tasks(self) -> bool:
+        for index in range(self.stack.count()):
+            widget = self.stack.widget(index)
+            checker = getattr(widget, "has_active_work", None)
+            if callable(checker) and checker():
+                return True
+        return False
+
+    def _stop_all_tasks(self) -> None:
+        for index in range(self.stack.count()):
+            widget = self.stack.widget(index)
+            stopper = getattr(widget, "_stop_on_quit", None)
+            if callable(stopper):
+                stopper()
+
     def _quit_application(self) -> None:
         self._quitting = True
         self.reminder_timer.stop()
+        self._stop_all_tasks()
         if self.tray is not None:
             self.tray.hide()
         self.close()

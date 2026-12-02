@@ -65,10 +65,11 @@ def generate_english_source() -> Path:
         *TARGET.joinpath("ui").rglob("*.py"),
         *(TARGET / "services" / name for name in SAFE_SERVICE_FILES),
         *(TARGET / "services" / name for name in RAISE_ONLY_FILES),
+        *(TARGET / "services" / "timetable").rglob("*.py"),
     ]
     for path in files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        translator = EnglishErrors() if path.name in RAISE_ONLY_FILES else EnglishLiterals()
+        translator = EnglishErrors() if (path.name in RAISE_ONLY_FILES or (path.parent.name == "timetable" and path.parent.parent.name == "services")) else EnglishLiterals()
         translated = ast.fix_missing_locations(translator.visit(tree))
         missing.update(translator.missing)
         path.write_text(ast.unparse(translated) + "\n", encoding="utf-8")

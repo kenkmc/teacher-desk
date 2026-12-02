@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer, QUrl, Qt
+import threading
+
+from PySide6.QtCore import QObject, QProcess, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -36,6 +38,37 @@ from teacher_desk.services.file_conversion import (
 )
 
 
+class ImageConvertWorker(QObject):
+    item_started = Signal(int, int, str)
+    item_done = Signal(bool, str)
+    finished = Signal()
+
+    def __init__(self, files: list[Path], output_dir: Path, suffix: str) -> None:
+        super().__init__()
+        self.files = files
+        self.output_dir = output_dir
+        self.suffix = suffix
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def run(self) -> None:
+        total = len(self.files)
+        for index, source in enumerate(self.files, 1):
+            if self._cancelled.is_set():
+                break
+            self.item_started.emit(index, total, source.name)
+            try:
+                destination = next_output_path(source, self.output_dir, self.suffix)
+                warning = convert_image(source, destination)
+                detail = f"（{warning}）" if warning else ""
+                self.item_done.emit(True, f"完成：{source.name} → {destination.name}{detail}")
+            except Exception as exc:  # noqa: BLE001 — show each failed file and keep the batch going
+                self.item_done.emit(False, f"失敗：{source.name} — {exc}")
+        self.finished.emit()
+
+
 class ConversionPanel(QWidget):
     def __init__(self, mode: str) -> None:
         super().__init__()
@@ -48,6 +81,8 @@ class ConversionPanel(QWidget):
         self.ok_count = 0
         self.fail_count = 0
         self.process: QProcess | None = None
+        self.image_thread: QThread | None = None
+        self.image_worker: ImageConvertWorker | None = None
         self.current_source: Path | None = None
         self.current_output: Path | None = None
         self.current_temporary: Path | None = None
@@ -235,7 +270,47 @@ class ConversionPanel(QWidget):
         self.progress.setRange(0, len(self.files))
         self.progress.setValue(0)
         self._set_busy(True)
-        QTimer.singleShot(0, self._next)
+        if self.mode == "image":
+            self._start_images()
+        else:
+            QTimer.singleShot(0, self._next)
+
+    def _start_images(self) -> None:
+        suffix = str(self.format_box.currentData())
+        self.image_thread = QThread(self)
+        self.image_worker = ImageConvertWorker(self.files.copy(), self.output_dir, suffix)
+        self.image_worker.moveToThread(self.image_thread)
+        self.image_thread.started.connect(self.image_worker.run)
+        self.image_worker.item_started.connect(self._on_image_started)
+        self.image_worker.item_done.connect(self._on_image_done)
+        self.image_worker.finished.connect(self.image_thread.quit)
+        self.image_thread.finished.connect(self._on_images_finished)
+        self.image_thread.start()
+
+    def _on_image_started(self, index: int, total: int, name: str) -> None:
+        self.status.setText(f"轉換中：{name}（{index}/{total}）")
+
+    def _on_image_done(self, success: bool, message: str) -> None:
+        if success:
+            self.ok_count += 1
+        else:
+            self.fail_count += 1
+        self.log.addItem(message)
+        self.log.scrollToBottom()
+        self.index += 1
+        self.progress.setValue(self.index)
+
+    def _on_images_finished(self) -> None:
+        if self.image_worker is not None:
+            self.image_worker.deleteLater()
+        if self.image_thread is not None:
+            self.image_thread.deleteLater()
+        self.image_worker = None
+        self.image_thread = None
+        self._finish()
+
+    def has_active_work(self) -> bool:
+        return self.active or self.process is not None or self.image_thread is not None
 
     def _next(self) -> None:
         if not self.active:
@@ -346,7 +421,9 @@ class ConversionPanel(QWidget):
         self.cancelled = True
         self.cancel_button.setEnabled(False)
         self.status.setText("正在取消…")
-        if self.process is not None:
+        if self.image_worker is not None:
+            self.image_worker.cancel()
+        elif self.process is not None:
             self.process.kill()
         else:
             QTimer.singleShot(0, self._next)
@@ -360,6 +437,11 @@ class ConversionPanel(QWidget):
     def _stop_on_quit(self) -> None:
         self.active = False
         self.cancelled = True
+        if self.image_worker is not None:
+            self.image_worker.cancel()
+        if self.image_thread is not None and self.image_thread.isRunning():
+            self.image_thread.quit()
+            self.image_thread.wait(3000)
         if self.process is not None:
             self.process.kill()
             self.process.waitForFinished(3000)
@@ -389,3 +471,15 @@ class FileConversionWidget(QWidget):
 
     def refresh(self) -> None:
         self.word_panel.refresh()
+
+    def has_active_work(self) -> bool:
+        return (
+            self.word_panel.thread is not None
+            or self.image_panel.has_active_work()
+            or self.video_panel.has_active_work()
+        )
+
+    def _stop_on_quit(self) -> None:
+        self.word_panel._stop_on_quit()
+        self.image_panel._stop_on_quit()
+        self.video_panel._stop_on_quit()

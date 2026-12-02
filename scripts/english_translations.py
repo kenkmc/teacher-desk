@@ -398,4 +398,8 @@ TRANSLATIONS = {
     "加密 PDF 無法讀取": "Encrypted PDF cannot be read.",
     "時間表 PDF 超過 12 頁，請先用 PDF 工具擷取相關頁面": "The timetable PDF exceeds 12 pages. Extract the relevant pages with PDF tools first.",
     "NVIDIA OCR 沒有辨識到文字，請檢查圖片清晰度": "NVIDIA OCR found no text. Check the image quality.",
+    "已取消下載 CheckMate。": "CheckMate download cancelled.",
+    "找不到安裝檔的 SHA256 校驗碼，為安全起見已中止自動安裝。": "Installer SHA256 checksum is unavailable; automatic installation was aborted for safety.",
+    "發行頁網址必須為有效的 https://github.com/ 專案網址。": "Release page URL must be a valid https://github.com/ repository URL.",
+    "課務台已在執行中，請檢查工作列或系統通知區。": "Teacher Desk is already running. Check the taskbar or system tray.",
 }

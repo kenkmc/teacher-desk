@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -53,6 +54,33 @@ PROMPT = (
 )
 
 
+
+_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def _extract_json_object(raw: object) -> dict[str, object]:
+    """Parse a JSON object even when wrapped in Markdown code fences or prose."""
+    if not isinstance(raw, str):
+        raise ValueError("Empty response")
+    text = raw.strip()
+    candidates = [text]
+    fenced = _FENCE_RE.search(text)
+    if fenced:
+        candidates.insert(0, fenced.group(1).strip())
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("Invalid JSON object")
+
+
 def _image_bytes(path: Path) -> bytes:
     with Image.open(path) as source:
         image = ImageOps.exif_transpose(source).convert("RGB")
@@ -95,7 +123,7 @@ def recognize_image(path: Path, model: str = DEFAULT_MODEL) -> list[dict[str, ob
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError("無法連接本機 Ollama。請先安裝並啟動 Ollama，再下載視覺模型。") from exc
     try:
-        entries = json.loads(result["message"]["content"])["entries"]
+        entries = _extract_json_object(result["message"]["content"])["entries"]
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("視覺模型沒有回傳可讀取的時間表資料") from exc
     if not isinstance(entries, list):
@@ -153,7 +181,7 @@ def recognize_image_openrouter(
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError("無法連接 OpenRouter；請檢查網絡後重試") from exc
     try:
-        entries = json.loads(result["choices"][0]["message"]["content"])["entries"]
+        entries = _extract_json_object(result["choices"][0]["message"]["content"])["entries"]
     except (IndexError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("OpenRouter 模型沒有回傳可讀取的時間表資料") from exc
     if not isinstance(entries, list):
